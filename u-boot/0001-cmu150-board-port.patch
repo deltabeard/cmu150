@@ -1,0 +1,80 @@
+Reference diff against a clean U-Boot 2026.10 tree for the CMU150 staging
+payload. The U-Boot tree itself is deliberately not stored in this repo (no
+vendored source, no binaries); apply with `patch -p1 < board-port.patch` from
+the U-Boot root if the tree needs to be rebuilt elsewhere. The matching
+defconfig is `cmu150_defconfig` in this folder.
+
+NOT YET IMPLEMENTED (real CMU board port, Gate-1 correction 2026-12-14):
+the exposed USB socket is the OTG controller (0x02184000, bus 1) in host
+mode. Before `usb start`, board code must enable that controller/PHY and
+drive GPIO 111 (DO_OTG_PWR) high. This patch deliberately contains no
+such code yet — do not mistake the QEMU staging build (sabrelite DTB
+enables both controllers) for CMU USB support. GPIO 95 is internal bus 2.
+
+--- a/board/boundary/nitrogen6x/Kconfig
++++ b/board/boundary/nitrogen6x/Kconfig
+@@ -12,4 +12,12 @@
+ config DDR_MB
+ 	int "Memory size in MB"
+ 
++config CMU150_PAYLOAD
++	bool "CMU150 payload: preserve the appended factory TOOB"
++	depends on TARGET_NITROGEN6X
++	help
++	  Copy the factory TOOB appended after u-boot.bin to a fixed address
++	  in DDR before relocation, so the fallback kernel can be booted
++	  from it later. Used only by the CMU150 staging payload.
++
+ endif
+--- a/board/boundary/nitrogen6x/nitrogen6x.c
++++ b/board/boundary/nitrogen6x/nitrogen6x.c
+@@ -15,6 +15,7 @@
+ #include <asm/arch/iomux.h>
+ #include <asm/arch/sys_proto.h>
+ #include <malloc.h>
++#include <string.h>
+ #include <asm/arch/mx6-pins.h>
+ #include <linux/delay.h>
+ #include <linux/errno.h>
+@@ -75,9 +76,14 @@
+ #define IOMUX_PAD_CTRL(name, pad_ctrl) NEW_PAD_CTRL(MX6_PAD_##name, pad_ctrl)
+ #endif
+ 
++#ifdef CONFIG_CMU150_PAYLOAD
++static void cmu150_preserve_factory_blob(void);
++#endif
++
+ int dram_init(void)
+ {
+ 	gd->ram_size = ((ulong)CONFIG_DDR_MB * 1024 * 1024);
++	cmu150_preserve_factory_blob();
+ 
+ 	return 0;
+ }
+@@ -744,6 +750,26 @@
+ 		gpio_direction_output(*p++, val);
+ }
+ 
++#ifdef CONFIG_CMU150_PAYLOAD
++/*
++ * The factory TOOB is appended to u-boot.bin in the single TOOB record.
++ * _image_binary_end is exactly the first byte after u-boot.bin and therefore
++ * the start of that blob. IBC has already brought up DDR; copy the blob below
++ * the region U-Boot will relocate into so the factory fallback survives.
++ */
++#define CMU_FACTORY_BLOB_SIZE	0x3cd000
++#define CMU_FACTORY_BLOB_DST	0x20000000
++extern char _image_binary_end[];
++
++static void cmu150_preserve_factory_blob(void)
++{
++	memcpy((void *)CMU_FACTORY_BLOB_DST, _image_binary_end,
++	       CMU_FACTORY_BLOB_SIZE);
++}
++#else
++static void cmu150_preserve_factory_blob(void) {}
++#endif
++
+ int board_early_init_f(void)
+ {
+ 	setup_iomux_uart();

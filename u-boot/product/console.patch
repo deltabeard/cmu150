@@ -1,0 +1,36 @@
+--- a/include/configs/nitrogen6x.h	2026-12-25 17:38:40.262474400 +0000
++++ b/include/configs/nitrogen6x.h	2026-12-25 17:38:40.394073400 +0000
+@@ -60,6 +60,7 @@
+ 
+ #define CFG_EXTRA_ENV_SETTINGS \
+ 	"console=ttymxc1\0" \
++	"silent=1\0" \
+ 	"initrd_high=0xffffffff\0" \
+ 	"fdt_addr_r=0x18000000\0" \
+ 	"fdtfile=" CONFIG_DEFAULT_DEVICE_TREE ".dtb\0" \
+--- a/boot/bootm.c	2026-12-25 17:38:40.268664300 +0000
++++ b/boot/bootm.c	2026-12-25 17:38:40.394231900 +0000
+@@ -20,6 +20,7 @@
+ #include <malloc.h>
+ #include <mapmem.h>
+ #include <net.h>
++#include <serial.h>
+ #include <asm/cache.h>
+ #include <asm/global_data.h>
+ #include <asm/io.h>
+@@ -1244,9 +1245,12 @@
+ 
+ void bootm_final(int flag)
+ {
+-	printf("\nStarting kernel ...%s\n\n",
+-	       (flag & BOOTM_STATE_OS_FAKE_GO) ?
+-	       " (fake run for tracing)" : "");
++	if (IS_ENABLED(CONFIG_CMU150_PAYLOAD))
++		serial_printf("Starting kernel ...\n");
++	else
++		printf("\nStarting kernel ...%s\n\n",
++		       (flag & BOOTM_STATE_OS_FAKE_GO) ?
++		       " (fake run for tracing)" : "");
+ 
+ 	bootstage_mark_name(BOOTSTAGE_ID_BOOTM_HANDOFF, "start_kernel");
+ 

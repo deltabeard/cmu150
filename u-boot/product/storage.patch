@@ -1,0 +1,117 @@
+--- a/common/usb_storage.c	2026-12-25 17:38:59.036153100 +0000
++++ b/common/usb_storage.c	2026-12-25 17:38:59.092644900 +0000
+@@ -47,6 +47,7 @@
+ #include <linux/delay.h>
+ 
+ #include <part.h>
++#include <serial.h>
+ #include <usb.h>
+ 
+ #undef BBB_COMDAT_TRACE
+@@ -64,6 +65,10 @@
+ };
+ #define US_DIRECTION(x) ((us_direction[x>>3] >> (x & 7)) & 1)
+ 
++/* Sticky per scan: FAT directory iteration can mask a failed block read. */
++bool cmu150_read_failed;
++static bool cmu150_need_sense;
++
+ static struct scsi_cmd usb_ccb __aligned(ARCH_DMA_MINALIGN);
+ static __u32 CBWTag;
+ 
+@@ -742,6 +747,9 @@
+ 	}
+ 	if (!(us->flags & USB_READY))
+ 		mdelay(5);
++	else if (srb->cmd[0] == SCSI_READ10)
++		/* Allow time to switch from CBW OUT to data IN (tuned). */
++		udelay(100);
+ 	pipein = usb_rcvbulkpipe(us->pusb_dev, us->ep_in);
+ 	pipeout = usb_sndbulkpipe(us->pusb_dev, us->ep_out);
+ 	/* DATA phase + error handling */
+@@ -757,6 +765,9 @@
+ 
+ 	result = usb_bulk_msg(us->pusb_dev, pipe, srb->pdata, srb->datalen,
+ 			      &data_actlen, USB_CNTL_TIMEOUT * 5);
++	if (result < 0)
++		serial_printf("CMU150: BOT data op=%02x status=%lx\n",
++		       srb->cmd[0], us->pusb_dev->status);
+ 	/* special handling of STALL in DATA phase */
+ 	if ((result < 0) && (us->pusb_dev->status & USB_ST_STALLED)) {
+ 		debug("DATA:stall\n");
+@@ -780,11 +791,18 @@
+ #endif
+ 	/* STATUS phase + error handling */
+ st:
++	if (srb->cmd[0] == SCSI_READ10)
++		udelay(50);
+ 	retry = 0;
+ again:
+ 	debug("STATUS phase\n");
+ 	result = usb_bulk_msg(us->pusb_dev, pipein, csw, UMASS_BBB_CSW_SIZE,
+ 				&actlen, USB_CNTL_TIMEOUT*5);
++	if (!result && actlen != UMASS_BBB_CSW_SIZE)
++		result = USB_STOR_TRANSPORT_ERROR;
++	if (result < 0)
++		serial_printf("CMU150: BOT status op=%02x usb=%lx\n",
++		       srb->cmd[0], us->pusb_dev->status);
+ 
+ 	/* special handling of STALL in STATUS phase */
+ 	if ((result < 0) && (retry < 1) &&
+@@ -812,6 +830,13 @@
+ 	pipe = le32_to_cpu(csw->dCSWDataResidue);
+ 	if (pipe == 0 && srb->datalen != 0 && srb->datalen - data_actlen != 0)
+ 		pipe = srb->datalen - data_actlen;
++	if (srb->cmd[0] == SCSI_READ10 &&
++	    (data_actlen != srb->datalen || pipe || csw->bCSWStatus ||
++	     CSWSIGNATURE != le32_to_cpu(csw->dCSWSignature) ||
++	     (CBWTag - 1) != le32_to_cpu(csw->dCSWTag)))
++		serial_printf("CMU150: READ10 data=%d/%lu residue=%u CSW=%u tag=%u/%u sig=%x\n",
++		       data_actlen, srb->datalen, pipe, csw->bCSWStatus,
++		       le32_to_cpu(csw->dCSWTag), CBWTag - 1, le32_to_cpu(csw->dCSWSignature));
+ 	if (CSWSIGNATURE != le32_to_cpu(csw->dCSWSignature)) {
+ 		debug("!CSWSIGNATURE\n");
+ 		usb_stor_BBB_reset(us);
+@@ -834,7 +859,13 @@
+ 		return USB_STOR_TRANSPORT_FAILED;
+ 	} else if (csw->bCSWStatus == CSWSTATUS_FAILED) {
+ 		debug("FAILED\n");
++		/* Only a valid failed CSW calls for sense, not a transport reset. */
++		cmu150_need_sense = srb->cmd[0] == SCSI_READ10;
+ 		return USB_STOR_TRANSPORT_FAILED;
++	} else if (srb->cmd[0] == SCSI_READ10 &&
++		   (pipe || data_actlen != srb->datalen)) {
++		usb_stor_BBB_reset(us);
++		return USB_STOR_TRANSPORT_ERROR;
+ 	}
+ 
+ 	return result;
+@@ -1189,18 +1220,25 @@
+ 		if (blks > ss->max_xfer_blk)
+ 			smallblks = ss->max_xfer_blk;
+ 		else
+-			smallblks = (unsigned short) blks;
++			smallblks = (unsigned short) blks;
++		udelay(50);
+ retry_it:
+ 		if (smallblks == ss->max_xfer_blk)
+ 			usb_show_progress();
+ 		srb->datalen = block_dev->blksz * smallblks;
+ 		srb->pdata = (unsigned char *)buf_addr;
++		cmu150_need_sense = false;
+ 		if (usb_read_10(srb, ss, start, smallblks)) {
+-			debug("Read ERROR\n");
++			serial_printf("CMU150: READ10 lba=" LBAFU " n=%u retry=%d\n",
++			       start, smallblks, retry);
+ 			ss->flags &= ~USB_READY;
+-			usb_request_sense(srb, ss);
++			if (ss->transport != usb_stor_BBB_transport || cmu150_need_sense)
++				usb_request_sense(srb, ss);
++			else if (smallblks > 1)
++				smallblks = (smallblks + 1) / 2;
+ 			if (retry--)
+ 				goto retry_it;
++			cmu150_read_failed = true;
+ 			blkcnt -= blks;
+ 			break;
+ 		}

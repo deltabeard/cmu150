@@ -21,8 +21,11 @@ The handoff code runs from RAM and does not access internal storage, but it disc
 | [`ram-handoff/bin/cmu_uboot`](ram-handoff/bin/cmu_uboot) | Prebuilt static ARM helper: stages and enters a RAM U-Boot payload |
 | [`ram-handoff/src/`](ram-handoff/src) | Module, helper, linker-script and trampoline sources |
 | [`ram-handoff/build.sh`](ram-handoff/build.sh) | Rebuilds the module and both helpers |
-| [`u-boot/cmu150_defconfig`](u-boot/cmu150_defconfig) | U-Boot 2026.10 RAM configuration linked at `0x4d000000` |
-| [`u-boot/0001-cmu150-ram-port.patch`](u-boot/0001-cmu150-ram-port.patch) | Board port patch for a clean U-Boot 2026.10 tree |
+| [`u-boot/cmu150_defconfig`](u-boot/cmu150_defconfig) | U-Boot 2026.10 base configuration (patched board port) |
+| [`u-boot/0001-cmu150-board-port.patch`](u-boot/0001-cmu150-board-port.patch) | Board Kconfig/`CONFIG_CMU150_PAYLOAD` port patch for a clean U-Boot 2026.10 tree |
+| [`u-boot/0002-cmu150-ram-port.patch`](u-boot/0002-cmu150-ram-port.patch) | CMU150 RAM hardware port (DTB, pinmux, USB OTG/VBUS, console, CPU1 reset) |
+| [`u-boot/product/`](u-boot/product) | Product RAM configuration fragment, boot loop, storage/console patches and FAT label helper |
+| [`u-boot/build.sh`](u-boot/build.sh) | Self-contained product RAM U-Boot builder (`UBOOT_SRC` -> raw payload at `0x4d000000`) |
 | [`LICENSE`](LICENSE) | GPL-2.0-only license text |
 
 ## SSH over UART
@@ -87,7 +90,7 @@ The U-Boot payload must be a raw ARM binary (no SPL or IVT header) linked at `co
 
 ### Serial capture
 
-Representative UART2 capture assembled from bench boot logs: module initialisation, entry into RAM U-Boot, USB load, and the start of the new kernel. Unrelated stock userspace output and hardware-identifying lines are elided with `...`. The kernel runs with `loglevel=3`, so its initramfs is the first visible kernel output.
+Representative UART2 capture assembled from bench boot logs using the product RAM payload: module initialisation, entry into RAM U-Boot, the compact four-line product boot output, and handoff to Linux. Unrelated stock userspace/initramfs output and hardware-identifying lines are elided with `...`.
 
 ```text
 /tmp # insmod /tmp/cmu_kernel.ko kallsyms_addr=0x800b1aac
@@ -96,51 +99,50 @@ Representative UART2 capture assembled from bench boot logs: module initialisati
 /tmp # /tmp/cmu_uboot /tmp/uboot-ram-4d000000.bin 0x4d000000
 staged; triggering U-Boot copy to 4d000000
 
-U-Boot 2026.10 (Dec 24 2026 - 12:50:34 +0000)
-...
-Board: CMU150
-DRAM:  1 GiB
-CMU150: CPU1 held in reset (SCR=0x00000520)
-...
-USB EHCI 1.00
-Bus usb@2184000: 2 USB Device(s) found
-...
-CMU150: boot.itb 8281492 bytes
-...
-   Verifying Hash Integrity ... sha256+ OK
-...
+U-Boot 2026.10 CMU150 i.MX6Q
+CMU150: USB 0:1 boot.itb 8712296 B
+CMU150: FIT CRC32 OK
 Starting kernel ...
-
-
+...
 CMU150-INITRAMFS: boot-only init starting
 CMU150-INITRAMFS: cmdline: console=ttymxc1,115200 cma=0 quiet loglevel=3 cmu150.volume=LABEL=CMU150OS
 ```
 
-In this capture the staging base and destination were both `0x4d000000`, so U-Boot was entered in place despite the helper's copy message. The capture used a FIT-booting build of the same board port; the configuration below boots a `zImage` + DTB pair from USB.
+In this capture the staging base and destination were both `0x4d000000`, so U-Boot was entered in place despite the helper's copy message. On any failure path the product payload re-enables the normal console and prints full USB/READ10/BOT/FIT/fallback diagnostics; the four-line output is only the success path.
 
 Hardware notes from the CMU150 port:
 
-- The exposed USB socket is the OTG controller in host mode. Drive OTG VBUS (GPIO 111) high before `usb start`; GPIO 95 controls the separate host1 rail.
+- The exposed USB socket is the OTG controller in host mode. Drive OTG VBUS (GPIO 111) high before `usb start`; GPIO 95 controls the separate host1 rail. The product build additionally waits 100 ms for USB power-good (`usb_pgood_delay=100`, 1000 ms debounce timeout) and 10 ms board VBUS settle.
 - Disable `CONFIG_SYS_MALLOC_CLEAR_ON_INIT`. Clearing the 10 MB malloc area hung during `mem_malloc_init()` on this board.
 - The stock kernel's `smp_send_stop()` can leave CPU1 spinning with the old MMU, caches and SCU active. Before starting any kernel from U-Boot, clear `SRC_GPR3`/`SRC_GPR4`, clear `CORE1_ENABLE`, assert `CORE1_RST`, and poll for self-clear.
 - When using an appended fallback image, copy that image's initrd out of the kernel decompression range before `bootz`.
 
 ## U-Boot configuration
 
-The included configuration targets U-Boot 2026.10 and builds a raw RAM payload linked at `0x4d000000`, matching the `cmu_uboot` example. Apply the board port patch to a clean U-Boot 2026.10 source tree, then build:
+The U-Boot text inputs target a clean U-Boot 2026.10 source tree. `cmu150_defconfig` is the base configuration; the product payload is built by `u-boot/build.sh`, which copies `UBOOT_SRC` to a disposable build tree, applies both board patches plus the product changes, generates `cmu150_product_defconfig` from the base defconfig and `product/fragment`, sets `CONFIG_TEXT_BASE=0x4d000000`, and verifies the required/disabled Kconfig assertions before emitting a raw ARM payload.
 
 ```sh
-cd /path/to/u-boot-2026.10
-patch -p1 < /path/to/cmu150/u-boot/0001-cmu150-ram-port.patch
-make O=build cmu150_defconfig
-make O=build -j"$(nproc)" ARCH=arm CROSS_COMPILE=arm-linux-gnueabihf-
+UBOOT_SRC=/path/to/u-boot-2026.10 \
+OUT_DIR=/path/to/output \
+CROSS_COMPILE=arm-linux-gnueabihf- \
+  bash u-boot/build.sh -j"$(nproc)"
 ```
 
-The result is `build/u-boot.bin`. Copy it to the unit as `/tmp/uboot-ram.bin` and enter it with `cmu_uboot` as shown above.
+Outputs are `u-boot.bin` (raw payload linked at `0x4d000000`), `u-boot.elf` (same image, ELF entry `0x4d000000`) and `build-summary.txt` (artifact hashes and selected config). No factory blob is included; if `FACTORY_TOOB=/path/to/factory.toob` is supplied, the script also writes `u-boot-factory.bin` as `u-boot.bin` followed by that file. Copy the raw payload to the unit as `/tmp/uboot-ram-4d000000.bin` and enter it with `cmu_uboot` as shown above.
 
-The default boot command runs `usb start`, loads `zImage` and `dtb-full.dtb` from FAT partition 1 on USB device 0 (`usb 0:1`) into RAM, and calls `bootz`. Edit `CONFIG_BOOTCOMMAND` in the defconfig or override the environment at the U-Boot prompt for a different USB layout or boot protocol.
+The product build (`u-boot/product/`):
 
-The patch reuses an upstream reference board target and keeps upstream file paths and Kconfig symbols so it applies cleanly; CMU150 overrides are gated by `CONFIG_CMU150_BOARD`. No fallback image or firmware is included. A fallback path requires a user-supplied payload, preservation before U-Boot relocation, and a custom boot command.
+- Boots `/CMU150/boot.itb` from the USB FAT32 partition labelled `CMU150OS` (scanned across USB LUNs/partitions, with one retry on discovery/I/O failure and fallback to the embedded factory kernel/initramfs).
+- Keeps success output compact at four lines (banner, `boot.itb` size, `FIT CRC32 OK`, `Starting kernel ...`), using silent-console options with direct serial writes; failure paths restore the full console and diagnostics.
+- Verifies the FIT once with CRC32 (`FIT_FULL_CHECK=y`, `CRC32=y`; `SHA256`, `FIT_SIGNATURE` and host crypto are disabled), loading the FIT once in a single FAT pass.
+- Boots the kernel zImage directly from the validated FIT buffer with `bootz` (no 8.2 MB kernel copy); only the ramdisk and FDT are copied to `0x14000000`/`0x15000000`.
+- Uses stock 240-sector READ(10) transfers with 100/50/50 us command/data pacing, retries, short-read/CSW checks and BOT error handling.
+- Configures 100 ms USB power-good (`usb_pgood_delay=100`) plus 10 ms board VBUS settle, preserving the 1000 ms connect/debounce timeout, and passes `usb-storage.delay_use=0`.
+- Disables `MMC`/`DM_MMC`/`CMD_MMC`, `FS_EXT4`/`CMD_EXT4`, `NET`/`CMD_NET`/USB Ethernet and `SHA256`; `FAT_WRITE`, `HUSH_PARSER` and `FIT_SIGNATURE` are also off.
+
+The base `cmu150_defconfig` links at the TOOB entry address `0x10808200` and retains the original staging boot command for reference; the product build applies the fragment and relinks at `0x4d000000` for RAM handoff. `0001-cmu150-board-port.patch` patches the nitrogen6x board Kconfig/C file, and `0002-cmu150-ram-port.patch` adds the CMU150 RAM port on top (board DTB, pinmux, USB OTG/VBUS setup, console handling and CPU1 reset). Keep the patches stacked in numeric order. The patches reuse upstream file paths and Kconfig symbols so they apply cleanly; CMU150 overrides are gated by `CONFIG_CMU150_PAYLOAD`.
+
+No factory image, firmware or fallback blob is included.
 
 ## Binaries and rebuild
 
@@ -155,4 +157,4 @@ CROSS_COMPILE=arm-linux-gnueabihf- \
 
 ## License
 
-Repository content is GPL-2.0-only, except the U-Boot configuration and port patch, which carry compatible GPL-2.0+ terms in their headers. See [`LICENSE`](LICENSE).
+Repository content is GPL-2.0-only, except the U-Boot configuration, patches, product sources and build script, which carry compatible GPL-2.0+ terms in their headers. See [`LICENSE`](LICENSE).

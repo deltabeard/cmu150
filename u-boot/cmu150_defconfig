@@ -1,97 +1,153 @@
 # SPDX-License-Identifier: GPL-2.0+
 #
-# CMU150 RAM U-Boot configuration.
+# CMU150 offline U-Boot payload -- staging configuration.
 #
-# Build against a clean U-Boot 2026.10 tree with 0001-cmu150-ram-port.patch applied.
-# This configuration reuses an in-tree i.MX6Q reference board target and
-# keeps the CMU150 overrides gated by CONFIG_CMU150_BOARD.
+# Read Research/handover/uboot-offline-handover.md (sections 4 and 7) first.
+#
+# This is deliberately a *staging* config: it reuses the nitrogen6x board
+# support (the closest in-tree i.MX6Q reference) so a bare u-boot.bin can be
+# built and exercised under QEMU before the CMU board port exists. The
+# USB/VBUS half, dram_init() and the console pinmux are still TODO (handover
+# section 9). Do not flash a binary produced from this defconfig.
+#
+# CMU USB correction (Gate-1, 2026-12-13): the exposed socket is the OTG
+# controller (0x02184000, bus 1) in host mode, NOT usbh1. The real CMU
+# board port must enable the OTG controller/PHY and drive GPIO 111
+# (DO_OTG_PWR) high before `usb start`; GPIO 95 (DO_HOST1_PWR) is the
+# internal bus 2. QEMU's sabrelite DTB enables both controllers, so the
+# QEMU PASS above does not distinguish them.
+#
+# Note: in v2026.10 the link-address symbol is CONFIG_TEXT_BASE. The name
+# CONFIG_SYS_TEXT_BASE used in the handover does not exist in this tree.
 
 CONFIG_ARM=y
 CONFIG_ARCH_MX6=y
 CONFIG_MX6Q=y
 
+# Board support is still the in-tree nitrogen6x code, but the CMU150 port
+# gates its pinmux/USB setup on CONFIG_CMU150_PAYLOAD. The DTB is used by
+# U-Boot's own driver model only; the kernel is booted with ATAGs (below).
+# OF_CONTROL is required here: USB_EHCI_HCD depends on DM && OF_CONTROL.
+# OF_EMBED puts the DTB inside the ELF so `qemu-system-arm -kernel u-boot`
+# can boot it directly; OF_SEPARATE would append the DTB only to u-boot.bin.
 CONFIG_OF_CONTROL=y
 CONFIG_OF_EMBED=y
 CONFIG_TARGET_NITROGEN6X=y
 CONFIG_DEFAULT_DEVICE_TREE="imx6q-cmu150-uboot"
 CONFIG_SYS_CONFIG_NAME="nitrogen6x"
 CONFIG_DDR_MB=1024
+# board_early_init_f() must run for the CMU console and VBUS setup.
 CONFIG_BOARD_EARLY_INIT_F=y
 
-# Link for RAM entry at 0x4d000000; cmu_uboot copies the payload there.
-CONFIG_TEXT_BASE=0x4d000000
+# IBC jumps to record_start + 0x8000. Record 0 starts at sector 1 of the TOOB
+# window at 0x10800000, so u-boot.bin must be linked at 0x10808200.
+CONFIG_TEXT_BASE=0x10808200
 
 CONFIG_NR_DRAM_BANKS=1
 CONFIG_SYS_MALLOC_LEN=0xa00000
-# Clearing the 10 MiB malloc area hangs in mem_malloc_init() on this board.
+# The i.MX6 CMU hardware hangs in mem_malloc_init() while clearing the 10 MB
+# malloc area, so leave that area uncleared on this board.
 # CONFIG_SYS_MALLOC_CLEAR_ON_INIT is not set
 CONFIG_SYS_MALLOC_F_LEN=0x4000
 CONFIG_SYS_MAXARGS=32
 CONFIG_BOOTDELAY=5
 
-# No SPL or IVT header; the payload is entered as a raw ARM binary.
+# No SPL, no IVT: IBC loads a bare u-boot.bin directly.
 # CONFIG_SPL_BUILD is not set
 
-# ATAG path. bootz with a DTB uses the FDT path instead.
+# ATAG path. boot_prep_linux() uses FDT whenever a DTB is passed to bootz,
+# so the boot command must be "bootz <kernel> <initrd>" with no DTB argument.
 CONFIG_SUPPORT_PASSING_ATAGS=y
 CONFIG_SETUP_MEMORY_TAGS=y
 CONFIG_CMDLINE_TAG=y
 CONFIG_INITRD_TAG=y
 CONFIG_REVISION_TAG=y
 CONFIG_STATIC_MACH_TYPE=y
-# CONFIG_MACH_TYPE is an int Kconfig symbol (0xEFD in decimal).
+# MACH_TYPE is an int Kconfig symbol, so 0xEFD must be given in decimal.
 CONFIG_MACH_TYPE=3837
 
+# Driver model basics needed by the board code and later USB work.
 CONFIG_DM=y
 CONFIG_DM_GPIO=y
 CONFIG_DM_SERIAL=y
 CONFIG_MXC_UART=y
 
-# Explicit watchdog reset from the U-Boot prompt.
+# SoC reset from the U-Boot prompt. On i.MX6 the weak reset_cpu() in
+# arch/arm/mach-imx/cpu.c is an empty function and wins over the watchdog
+# one, so plain `reset` returns to the prompt. The i.MX6 WDOG1 driver
+# (drivers/watchdog/imx_watchdog.c) becomes a DM watchdog only when both
+# IMX_WATCHDOG and WDT are enabled; SYSRESET_WATCHDOG exports that watchdog
+# as a sysreset backend and SYSRESET_WATCHDOG_AUTO binds the first one, so no
+# wdt-reboot DT node is needed. SYSRESET_CMD_RESET then replaces the generic
+# reset command with the sysreset implementation (there is no CMD_SYSRESET
+# symbol in this tree).
 CONFIG_WDT=y
 CONFIG_IMX_WATCHDOG=y
+# Do not arm WDOG1 during boot: this payload is also used for long RAM
+# tests, and only the explicit `reset` command should expire it.
 # CONFIG_WATCHDOG_AUTOSTART is not set
 CONFIG_SYSRESET=y
 CONFIG_SYSRESET_WATCHDOG=y
 CONFIG_SYSRESET_WATCHDOG_AUTO=y
 CONFIG_SPECIFY_CONSOLE_INDEX=y
-# UART2 is the CMU150 console (ttymxc1, 115200 8N1).
+# UART2 == ttymxc1, matching the kernel cmdline and QEMU's second serial port.
+# With -M sabrelite use: -serial null -serial mon:stdio
 CONFIG_CONS_INDEX=2
 
+# USB mass storage is the only test-image transport. Every other USB role
+# (gadget, fastboot, ethernet, keyboard) is intentionally omitted.
 CONFIG_USB=y
 CONFIG_USB_EHCI_HCD=y
 CONFIG_USB_EHCI_MX6=y
 CONFIG_USB_STORAGE=y
 CONFIG_CMD_USB=y
 
+# BOOT is FAT: fatload (images) and fatwrite (persistent boot log) live there.
+# The bench unit also has a ttymxc1 UART console (COM4 via Pico), but fatwrite
+# remains the persistent/unattended log path. Partition support is needed for
+# "usb 0:1".
 CONFIG_PARTITIONS=y
 CONFIG_DOS_PARTITION=y
 CONFIG_CMD_PART=y
 CONFIG_CMD_FAT=y
+# fatwrite is the persistent boot-log path (unattended/no-console boots).
 CONFIG_FAT_WRITE=y
 
-# Read-only ext4 support.
+# The root filesystem is ext4 on sda2 (modern mke2fs, metadata_csum). Enable
+# read-only ext4 support only; no write path is wanted.
 CONFIG_FS_EXT4=y
 CONFIG_CMD_EXT4=y
 # CONFIG_CMD_EXT4_WRITE is not set
 # CONFIG_EXT4_WRITE is not set
 
+# Kernel loading.
 CONFIG_LMB=y
 CONFIG_CMD_BOOTZ=y
 
+# No UEFI applications anywhere in this flow: IBC boots a bare ARM image with
+# r0/r1/r2 and ATAGs, and the test stick holds zImage/initramfs. EFI_LOADER
+# defaults to y on armv7 and would otherwise drag in bootefi and ~100 KB of
+# UEFI runtime that can never be used here.
 # CONFIG_EFI_LOADER is not set
 # CONFIG_CMD_BOOTEFI is not set
 
-# Keep the environment in RAM.
+# Keep the environment in RAM. Nothing here may write to the unit.
 CONFIG_ENV_IS_NOWHERE=y
 
-# Build host tools without host crypto dependencies.
+# Host tools: this build host has no OpenSSL headers. Nothing here signs FIT
+# images, so build mkimage without libcrypto. TOOLS_KWBIMAGE selects
+# TOOLS_LIBCRYPTO back on, so both must be disabled.
 # CONFIG_TOOLS_LIBCRYPTO is not set
 # CONFIG_TOOLS_KWBIMAGE is not set
 
-CONFIG_CMU150_BOARD=y
+# Payload behaviour: preserve the appended factory TOOB, then try USB first and
+# fall back to the embedded factory kernel/initramfs on any failure. Hush is
+# needed for && / ||; raw initrd needs address:size syntax on bootz.
+CONFIG_CMU150_PAYLOAD=y
 CONFIG_HUSH_PARSER=y
 CONFIG_SUPPORT_RAW_INITRD=y
 CONFIG_USE_BOOTCOMMAND=y
-# Load a kernel and DTB from the first FAT partition, or override at the prompt.
-CONFIG_BOOTCOMMAND="usb start && fatload usb 0:1 0x12000000 zImage && fatload usb 0:1 0x14000000 dtb-full.dtb && setenv bootargs console=ttymxc1,115200 cma=0 loglevel=8 ignore_loglevel && bootz 0x12000000 - 0x14000000"
+CONFIG_BOOTCOMMAND="usb start && fatload usb 0:1 0x12000000 zImage && fatload usb 0:1 0x14000000 dtb-full.dtb && setenv bootargs console=ttymxc1,115200 earlycon=ec_imx6q,0x021e8000 cma=0 loglevel=8 ignore_loglevel && bootz 0x12000000 - 0x14000000; cp.b 0x2024b600 0x23000000 0x1818f4 && setenv bootargs console=ttymxc1,115200 lpj=8495104 ldb=sin0 loglevel=3 usbcore.authorized_default=0 panic=23 mxc_vpu_mempool.max_instances=3 && bootz 0x20000200 0x23000000:0x1818f4"
+
+# Pinmux/VBUS/VIP/USB-controller identity still need the unit. Inspect and
+# adjust with `make menuconfig`.
