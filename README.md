@@ -21,6 +21,8 @@ The handoff code runs from RAM and does not access internal storage, but it disc
 | [`ram-handoff/bin/cmu_uboot`](ram-handoff/bin/cmu_uboot) | Prebuilt static ARM helper: stages and enters a RAM U-Boot payload |
 | [`ram-handoff/src/`](ram-handoff/src) | Module, helper, linker-script and trampoline sources |
 | [`ram-handoff/build.sh`](ram-handoff/build.sh) | Rebuilds the module and both helpers |
+| [`u-boot/cmu150_defconfig`](u-boot/cmu150_defconfig) | U-Boot 2026.10 RAM configuration linked at `0x4d000000` |
+| [`u-boot/0001-cmu150-ram-port.patch`](u-boot/0001-cmu150-ram-port.patch) | Board port patch for a clean U-Boot 2026.10 tree |
 | [`LICENSE`](LICENSE) | GPL-2.0-only license text |
 
 ## SSH over UART
@@ -114,7 +116,7 @@ CMU150-INITRAMFS: boot-only init starting
 CMU150-INITRAMFS: cmdline: console=ttymxc1,115200 cma=0 quiet loglevel=3 cmu150.volume=LABEL=CMU150OS
 ```
 
-In this capture the staging base and destination were both `0x4d000000`, so U-Boot was entered in place despite the helper's copy message.
+In this capture the staging base and destination were both `0x4d000000`, so U-Boot was entered in place despite the helper's copy message. The capture used a FIT-booting build of the same board port; the configuration below boots a `zImage` + DTB pair from USB.
 
 Hardware notes from the CMU150 port:
 
@@ -122,6 +124,23 @@ Hardware notes from the CMU150 port:
 - Disable `CONFIG_SYS_MALLOC_CLEAR_ON_INIT`. Clearing the 10 MB malloc area hung during `mem_malloc_init()` on this board.
 - The stock kernel's `smp_send_stop()` can leave CPU1 spinning with the old MMU, caches and SCU active. Before starting any kernel from U-Boot, clear `SRC_GPR3`/`SRC_GPR4`, clear `CORE1_ENABLE`, assert `CORE1_RST`, and poll for self-clear.
 - When using an appended fallback image, copy that image's initrd out of the kernel decompression range before `bootz`.
+
+## U-Boot configuration
+
+The included configuration targets U-Boot 2026.10 and builds a raw RAM payload linked at `0x4d000000`, matching the `cmu_uboot` example. Apply the board port patch to a clean U-Boot 2026.10 source tree, then build:
+
+```sh
+cd /path/to/u-boot-2026.10
+patch -p1 < /path/to/cmu150/u-boot/0001-cmu150-ram-port.patch
+make O=build cmu150_defconfig
+make O=build -j"$(nproc)" ARCH=arm CROSS_COMPILE=arm-linux-gnueabihf-
+```
+
+The result is `build/u-boot.bin`. Copy it to the unit as `/tmp/uboot-ram.bin` and enter it with `cmu_uboot` as shown above.
+
+The default boot command runs `usb start`, loads `zImage` and `dtb-full.dtb` from the first FAT partition into RAM, and calls `bootz`. Edit `CONFIG_BOOTCOMMAND` in the defconfig or override the environment at the U-Boot prompt for a different USB layout or boot protocol.
+
+The patch reuses an upstream reference board target and keeps upstream file paths and Kconfig symbols so it applies cleanly; CMU150 overrides are gated by `CONFIG_CMU150_BOARD`. No fallback image or firmware is included. A fallback path requires a user-supplied payload, preservation before U-Boot relocation, and a custom boot command.
 
 ## Binaries and rebuild
 
