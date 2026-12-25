@@ -138,7 +138,7 @@ make O=build -j"$(nproc)" ARCH=arm CROSS_COMPILE=arm-linux-gnueabihf-
 
 The result is `build/u-boot.bin`. Copy it to the unit as `/tmp/uboot-ram.bin` and enter it with `cmu_uboot` as shown above.
 
-The default boot command runs `usb start`, loads `zImage` and `dtb-full.dtb` from the first FAT partition into RAM, and calls `bootz`. Edit `CONFIG_BOOTCOMMAND` in the defconfig or override the environment at the U-Boot prompt for a different USB layout or boot protocol.
+The default boot command runs `usb start`, loads `zImage` and `dtb-full.dtb` from FAT partition 1 on USB device 0 (`usb 0:1`) into RAM, and calls `bootz`. Edit `CONFIG_BOOTCOMMAND` in the defconfig or override the environment at the U-Boot prompt for a different USB layout or boot protocol.
 
 The patch reuses an upstream reference board target and keeps upstream file paths and Kconfig symbols so it applies cleanly; CMU150 overrides are gated by `CONFIG_CMU150_BOARD`. No fallback image or firmware is included. A fallback path requires a user-supplied payload, preservation before U-Boot relocation, and a custom boot command.
 
@@ -155,4 +155,4 @@ CROSS_COMPILE=arm-linux-gnueabihf- \
 
 ## License
 
-GPL-2.0-only. See [`LICENSE`](LICENSE).
+Repository content is GPL-2.0-only, except the U-Boot configuration and port patch, which carry compatible GPL-2.0+ terms in their headers. See [`LICENSE`](LICENSE).

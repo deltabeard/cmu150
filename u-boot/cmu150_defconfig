@@ -2,7 +2,7 @@
 #
 # CMU150 RAM U-Boot configuration.
 #
-# Build against a clean U-Boot 2026.10 tree with cmu150-ram.patch applied.
+# Build against a clean U-Boot 2026.10 tree with 0001-cmu150-ram-port.patch applied.
 # This configuration reuses an in-tree i.MX6Q reference board target and
 # keeps the CMU150 overrides gated by CONFIG_CMU150_BOARD.
 
@@ -85,7 +85,7 @@ CONFIG_CMD_BOOTZ=y
 # Keep the environment in RAM.
 CONFIG_ENV_IS_NOWHERE=y
 
-# Build host tools without OpenSSL.
+# Build host tools without host crypto dependencies.
 # CONFIG_TOOLS_LIBCRYPTO is not set
 # CONFIG_TOOLS_KWBIMAGE is not set
 

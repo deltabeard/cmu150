@@ -115,16 +115,17 @@ diff -ruN a/board/boundary/nitrogen6x/Kconfig b/board/boundary/nitrogen6x/Kconfi
  endif
 diff -ruN a/board/boundary/nitrogen6x/nitrogen6x.c b/board/boundary/nitrogen6x/nitrogen6x.c
 --- a/board/boundary/nitrogen6x/nitrogen6x.c	2026-12-25 12:34:04.762366623 +0000
-+++ b/board/boundary/nitrogen6x/nitrogen6x.c	2026-12-25 12:34:48.449252126 +0000
-@@ -15,6 +15,7 @@
++++ b/board/boundary/nitrogen6x/nitrogen6x.c	2026-12-25 12:40:20.163143848 +0000
+@@ -15,6 +15,8 @@
  #include <asm/arch/iomux.h>
  #include <asm/arch/sys_proto.h>
  #include <malloc.h>
 +#include <string.h>
++#include <hang.h>
  #include <asm/arch/mx6-pins.h>
  #include <linux/delay.h>
  #include <linux/errno.h>
-@@ -33,7 +34,9 @@
+@@ -33,7 +35,9 @@
  #include <i2c.h>
  #include <input.h>
  #include <netdev.h>
@@ -134,7 +135,7 @@ diff -ruN a/board/boundary/nitrogen6x/nitrogen6x.c b/board/boundary/nitrogen6x/n
  
  DECLARE_GLOBAL_DATA_PTR;
  #define GP_USB_OTG_PWR	IMX_GPIO_NR(3, 22)
-@@ -203,8 +206,18 @@
+@@ -203,8 +207,18 @@
  }
  
  #ifdef CONFIG_USB_EHCI_MX6
@@ -153,7 +154,7 @@ diff -ruN a/board/boundary/nitrogen6x/nitrogen6x.c b/board/boundary/nitrogen6x/n
  	SETUP_IOMUX_PADS(usb_pads);
  
  	/* Reset USB hub */
-@@ -217,6 +230,8 @@
+@@ -217,6 +231,8 @@
  
  int board_ehci_power(int port, int on)
  {
@@ -162,7 +163,7 @@ diff -ruN a/board/boundary/nitrogen6x/nitrogen6x.c b/board/boundary/nitrogen6x/n
  	if (port)
  		return 0;
  	gpio_set_value(GP_USB_OTG_PWR, on);
-@@ -744,8 +759,93 @@
+@@ -744,8 +760,96 @@
  		gpio_direction_output(*p++, val);
  }
  
@@ -213,7 +214,7 @@ diff -ruN a/board/boundary/nitrogen6x/nitrogen6x.c b/board/boundary/nitrogen6x/n
 + * hold CPU1 before starting a new kernel; U-Boot is UP here and never uses
 + * CPU1.
 + */
-+static void cmu150_hold_cpu1(void)
++static int cmu150_hold_cpu1(void)
 +{
 +	struct src *src = (struct src *)SRC_BASE_ADDR;
 +	u32 val;
@@ -232,17 +233,20 @@ diff -ruN a/board/boundary/nitrogen6x/nitrogen6x.c b/board/boundary/nitrogen6x/n
 +	while ((readl(&src->scr) & SRC_SCR_CORE_1_RESET_MASK) && timeout--)
 +		udelay(10);
 +
-+	if (timeout <= 0)
++	if (timeout <= 0) {
 +		printf("CMU150: CPU1 reset did not complete (SCR=0x%08x)\n",
 +		       readl(&src->scr));
-+	else
-+		printf("CMU150: CPU1 held in reset (SCR=0x%08x)\n",
-+		       readl(&src->scr));
++		return -1;
++	}
++
++	printf("CMU150: CPU1 held in reset (SCR=0x%08x)\n",
++	       readl(&src->scr));
++	return 0;
 +}
 +#else
 +static void cmu150_setup_iomux_uart(void) {}
 +static void cmu150_usb_vbus_on(void) {}
-+static void cmu150_hold_cpu1(void) {}
++static int cmu150_hold_cpu1(void) { return 0; }
 +#endif
 +
  int board_early_init_f(void)
@@ -256,7 +260,7 @@ diff -ruN a/board/boundary/nitrogen6x/nitrogen6x.c b/board/boundary/nitrogen6x/n
  	setup_iomux_uart();
  
  	set_gpios(gpios_out_high, ARRAY_SIZE(gpios_out_high), 1);
-@@ -775,15 +875,22 @@
+@@ -775,15 +879,25 @@
  {
  	struct iomuxc *const iomuxc_regs = (struct iomuxc *)IOMUXC_BASE_ADDR;
  
@@ -276,14 +280,17 @@ diff -ruN a/board/boundary/nitrogen6x/nitrogen6x.c b/board/boundary/nitrogen6x/n
  	gd->bd->bi_boot_params = PHYS_SDRAM + 0x100;
  
 +	if (IS_ENABLED(CONFIG_CMU150_BOARD)) {
-+		cmu150_hold_cpu1();
++		if (cmu150_hold_cpu1()) {
++			puts("CMU150: CPU1 reset failed; stopping\n");
++			hang();
++		}
 +		return 0;
 +	}
 +
  #ifdef CONFIG_MXC_SPI
  	setup_spi();
  #endif
-@@ -798,7 +905,14 @@
+@@ -798,7 +912,14 @@
  
  int checkboard(void)
  {
@@ -299,7 +306,7 @@ diff -ruN a/board/boundary/nitrogen6x/nitrogen6x.c b/board/boundary/nitrogen6x/n
  
  	if (ret < 0) {
  		/* The gpios have not been probed yet. Read it myself */
-@@ -909,25 +1023,27 @@
+@@ -909,25 +1030,27 @@
  
  int misc_init_r(void)
  {
@@ -341,13 +348,13 @@ diff -ruN a/board/boundary/nitrogen6x/nitrogen6x.c b/board/boundary/nitrogen6x/n
  }
 diff -ruN a/configs/cmu150_defconfig b/configs/cmu150_defconfig
 --- a/configs/cmu150_defconfig	1970-01-01 01:00:00.000000000 +0100
-+++ b/configs/cmu150_defconfig	2026-12-25 12:34:48.449307526 +0000
++++ b/configs/cmu150_defconfig	2026-12-25 12:40:20.163314748 +0000
 @@ -0,0 +1,97 @@
 +# SPDX-License-Identifier: GPL-2.0+
 +#
 +# CMU150 RAM U-Boot configuration.
 +#
-+# Build against a clean U-Boot 2026.10 tree with cmu150-ram.patch applied.
++# Build against a clean U-Boot 2026.10 tree with 0001-cmu150-ram-port.patch applied.
 +# This configuration reuses an in-tree i.MX6Q reference board target and
 +# keeps the CMU150 overrides gated by CONFIG_CMU150_BOARD.
 +
@@ -430,7 +437,7 @@ diff -ruN a/configs/cmu150_defconfig b/configs/cmu150_defconfig
 +# Keep the environment in RAM.
 +CONFIG_ENV_IS_NOWHERE=y
 +
-+# Build host tools without OpenSSL.
++# Build host tools without host crypto dependencies.
 +# CONFIG_TOOLS_LIBCRYPTO is not set
 +# CONFIG_TOOLS_KWBIMAGE is not set
 +
