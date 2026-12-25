@@ -2,23 +2,21 @@
 #
 # CMU150 offline U-Boot payload -- staging configuration.
 #
-# Read Research/handover/uboot-offline-handover.md (sections 4 and 7) first.
-#
 # This is deliberately a *staging* config: it reuses the nitrogen6x board
 # support (the closest in-tree i.MX6Q reference) so a bare u-boot.bin can be
-# built and exercised under QEMU before the CMU board port exists. The
-# USB/VBUS half, dram_init() and the console pinmux are still TODO (handover
-# section 9). Do not flash a binary produced from this defconfig.
+# built and exercised under QEMU. The CMU150 board port (device tree, pinmux,
+# USB OTG/VBUS, console and CPU1 reset) lives in 0002-cmu150-ram-port.patch
+# and is gated by CONFIG_CMU150_PAYLOAD. Do not flash a binary produced from
+# this defconfig alone.
 #
-# CMU USB correction (Gate-1, 2026-12-13): the exposed socket is the OTG
-# controller (0x02184000, bus 1) in host mode, NOT usbh1. The real CMU
-# board port must enable the OTG controller/PHY and drive GPIO 111
-# (DO_OTG_PWR) high before `usb start`; GPIO 95 (DO_HOST1_PWR) is the
-# internal bus 2. QEMU's sabrelite DTB enables both controllers, so the
-# QEMU PASS above does not distinguish them.
+# CMU USB wiring: the exposed socket is the OTG controller (0x02184000, bus 1)
+# in host mode, NOT usbh1. Board code must enable the OTG controller/PHY and
+# drive GPIO 111 (DO_OTG_PWR) high before `usb start`; GPIO 95 (DO_HOST1_PWR)
+# is the internal bus 2. QEMU's sabrelite DTB enables both controllers, so a
+# QEMU boot does not distinguish them.
 #
 # Note: in v2026.10 the link-address symbol is CONFIG_TEXT_BASE. The name
-# CONFIG_SYS_TEXT_BASE used in the handover does not exist in this tree.
+# CONFIG_SYS_TEXT_BASE does not exist in this tree.
 
 CONFIG_ARM=y
 CONFIG_ARCH_MX6=y

@@ -1,15 +1,13 @@
-Reference diff against a clean U-Boot 2026.10 tree for the CMU150 staging
-payload. The U-Boot tree itself is deliberately not stored in this repo (no
-vendored source, no binaries); apply with `patch -p1 < board-port.patch` from
-the U-Boot root if the tree needs to be rebuilt elsewhere. The matching
-defconfig is `cmu150_defconfig` in this folder.
+Reference diff against a clean U-Boot 2026.10 tree. The U-Boot tree itself is
+deliberately not stored in this repo (no vendored source, no binaries); apply
+this base patch first, then `0002-cmu150-ram-port.patch`. The matching defconfig
+is `cmu150_defconfig` in this folder.
 
-NOT YET IMPLEMENTED (real CMU board port, Gate-1 correction 2026-12-14):
-the exposed USB socket is the OTG controller (0x02184000, bus 1) in host
-mode. Before `usb start`, board code must enable that controller/PHY and
-drive GPIO 111 (DO_OTG_PWR) high. This patch deliberately contains no
-such code yet — do not mistake the QEMU staging build (sabrelite DTB
-enables both controllers) for CMU USB support. GPIO 95 is internal bus 2.
+This base patch adds the factory-TOOB preservation hook and board support.
+The stacked `0002-cmu150-ram-port.patch` adds the CMU150-specific RAM port:
+OTG controller (0x02184000, bus 1) host-mode setup, GPIO4_IO15 / GPIO 111
+(DO_OTG_PWR) VBUS and pinmux, console pinmux, and CPU1 reset/hold handling.
+GPIO 95 is the separate internal host1 rail.
 
 --- a/board/boundary/nitrogen6x/Kconfig
 +++ b/board/boundary/nitrogen6x/Kconfig

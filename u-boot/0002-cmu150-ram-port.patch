@@ -44,9 +44,9 @@
  
 +#ifdef CONFIG_CMU150_PAYLOAD
 +/*
-+ * CMU150 bring-up. The register values come from the Gate-1
-+ * IOMUXC capture of the working target Linux and match
-+ * u-boot-qemu/cmu150-pinmux.h.
++ * CMU150 board setup. Register values match the IOMUXC
++ * configuration of the target Linux and the CMU150
++ * pinmux settings.
 + */
 +static void cmu150_setup_iomux_uart(void)
 +{
@@ -64,9 +64,9 @@
 +	u32 val;
 +
 +	/*
-+	 * KEY_ROW4 -> GPIO4_IO15 (mode 5 | SION). The review note listed
-+	 * 0x006c, but that is RGMII_RX_CTL; mx6q_pins.h and the captured
-+	 * pinmux table both put this pad's mux at 0x021c.
++	 * KEY_ROW4 -> GPIO4_IO15 (mode 5 | SION). Offset 0x006c is
++	 * RGMII_RX_CTL; mx6q_pins.h and the CMU150 pinmux table
++	 * both put this pad's mux at 0x021c.
 +	 */
 +	writel(0x15, IOMUXC_BASE_ADDR + 0x21c);
 +	writel(0x50, IOMUXC_BASE_ADDR + 0x5ec);
